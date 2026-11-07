@@ -1967,6 +1967,13 @@ int Shoot::appendPhytomerInternal(float internode_radius, float internode_length
             parent_petiole_axis = phytomers.back()->getPetioleAxisVector(0.f, 0);
         }
         internode_base_position = shoot_internode_vertices.back().back();
+        // A lateral may start below its shoot type's default radius. Subsequent generated phytomers
+        // must not jump back to that default and become thicker than the current terminal internode.
+        // Cap before construction so initial state, tube geometry and creation callbacks all agree.
+        // Prescribed internodes retain their measured radii rather than a growth-derived cap.
+        if (prescribed_internode == nullptr) {
+            internode_radius = std::fmin(internode_radius, shoot_internode_radii.back().back());
+        }
     }
 
     std::shared_ptr<Phytomer> phytomer = std::make_shared<Phytomer>(phytomer_parameters, this, static_cast<uint>(phytomers.size()), parent_internode_axis, parent_petiole_axis, internode_base_position, this->base_rotation, internode_radius,

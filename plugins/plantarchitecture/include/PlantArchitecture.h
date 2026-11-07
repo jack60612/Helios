@@ -2613,7 +2613,7 @@ struct Shoot {
 
     //! Append a phytomer at the shoot apex
     /**
-     * \param[in] internode_radius Initial radius of the internode
+     * \param[in] internode_radius Initial radius of the internode, capped at the current terminal internode radius when extending a nonempty shoot.
      * \param[in] internode_length_max Maximum length of the internode
      * \param[in] internode_length_scale_factor_fraction Fraction of the total fully-elongated internode length
      * \param[in] leaf_scale_factor_fraction Fraction of the total fully-elongated leaf scale factor (i.e., =1 for fully-elongated leaf)
@@ -3889,7 +3889,7 @@ public:
      * \param[in] plantID ID of the plant instance.
      * \param[in] shootID ID of the shoot to which the phytomer will be added
      * \param[in] phytomer_parameters Parameters of the phytomer to be added
-     * \param[in] internode_radius Radius of the phytomer internode at the time of creation
+     * \param[in] internode_radius Radius of the phytomer internode at the time of creation, capped at the shoot's current terminal internode radius.
      * \param[in] internode_length_max Maximum internode length at full elongation
      * \param[in] internode_length_scale_factor_fraction Scaling factor of the maximum internode length to determine the actual initial internode length at the time of creation (=1 applies no scaling).
      * \param[in] leaf_scale_factor_fraction Scaling factor of the leaf/petiole to determine the actual initial leaf size at the time of creation (=1 applies no scaling).

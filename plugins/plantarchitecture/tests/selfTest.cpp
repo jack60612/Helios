@@ -20885,6 +20885,48 @@ static float builtPetioleLength(const std::shared_ptr<Phytomer> &phytomer) {
     return length;
 }
 
+DOCTEST_TEST_CASE("PlantArchitecture new phytomer radius is capped at the current shoot tip at creation") {
+    Context context;
+    context.seedRandomGenerator(12345);
+    PlantArchitecture plantarchitecture(&context);
+    plantarchitecture.disableMessages();
+    uint plantID = 0;
+    uint shootID = 0;
+    buildLeafyPrescribedShoot(context, plantarchitecture, plantID, shootID);
+    const auto &shoot = plantarchitecture.getPlantShoot(plantID, shootID);
+
+    // Test inside the creation callback, before subsequent pipe-model girth growth can hide a bulge.
+    static uint creations_checked = 0;
+    creations_checked = 0;
+    auto parameters = shoot->shoot_parameters.phytomer_parameters;
+    parameters.phytomer_creation_function = [](std::shared_ptr<Phytomer> phytomer, uint, uint, uint, float) {
+        const auto *parent = phytomer->parent_shoot_ptr;
+        const uint node = phytomer->shoot_index.x;
+        DOCTEST_REQUIRE(node > 0);
+        const float previous_tip = parent->shoot_internode_radii.at(node - 1).back();
+        DOCTEST_CHECK(phytomer->internode_radius_initial <= previous_tip);
+        DOCTEST_CHECK(parent->shoot_internode_radii.at(node).back() <= previous_tip);
+        creations_checked++;
+    };
+    const float current_tip = shoot->shoot_internode_radii.back().back();
+    DOCTEST_REQUIRE(current_tip < shoot->phytomers.back()->internode_radius_initial);
+
+    // Public append must use the current terminal radius, not that internode's original base radius.
+    plantarchitecture.appendPhytomerToShoot(plantID, shootID, parameters, 2.f * current_tip, 0.1f, 1.f, 1.f);
+    DOCTEST_CHECK(shoot->phytomers.back()->internode_radius_initial == doctest::Approx(current_tip));
+    // A smaller requested radius is left alone, including through the direct Shoot entry point.
+    shoot->appendPhytomer(0.5f * current_tip, 0.1f, 1.f, 1.f, parameters);
+    DOCTEST_CHECK(shoot->phytomers.back()->internode_radius_initial == doctest::Approx(0.5f * current_tip));
+    DOCTEST_REQUIRE(creations_checked == 2);
+
+    // Ordinary apical growth uses the same creation rule even when its shoot type asks for more radius.
+    shoot->shoot_parameters.phytomer_parameters = parameters;
+    shoot->shoot_parameters.phytomer_parameters.internode.radius_initial = 2.f * current_tip;
+    plantarchitecture.breakPlantDormancy(plantID);
+    plantarchitecture.advanceTime(plantID, 20);
+    DOCTEST_REQUIRE(creations_checked > 2);
+}
+
 DOCTEST_TEST_CASE("PlantArchitecture phytomers grown at the apex follow the shoot's own parameters") {
     // advanceTime() reads internode_radius from shoot->shoot_parameters and resamples it there, then
     // passes phytomer_parameters from the plant's stored shoot type in the same call. So the two sources
