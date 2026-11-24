@@ -1296,6 +1296,8 @@ struct ShootParameters {
      * plugin documentation.
      */
     RandomParameter_float girth_area_factor;
+    //! Exponent of supported area in the girth law (1 preserves the linear pipe model).
+    float girth_area_exponent = 1.f;
     //! Angle (deg) at which child shoots emerge from this parent shoot at the tip of the parent shoot
     RandomParameter_float insertion_angle_tip;
     //! Rate (deg/node) at which the child shoot insertion angle increases moving down this parent shoot
@@ -1458,6 +1460,7 @@ struct ShootParameters {
         this->elongation_rate_max = a.elongation_rate_max;
         this->leaf_expansion_rate_max = a.leaf_expansion_rate_max;
         this->girth_area_factor = a.girth_area_factor;
+        this->girth_area_exponent = a.girth_area_exponent;
         this->vegetative_bud_break_probability_min = a.vegetative_bud_break_probability_min;
         this->vegetative_bud_break_probability_max = a.vegetative_bud_break_probability_max;
         this->flower_bud_break_probability = a.flower_bud_break_probability;
