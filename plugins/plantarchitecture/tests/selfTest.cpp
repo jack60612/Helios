@@ -8723,6 +8723,24 @@ DOCTEST_TEST_CASE("PlantArchitecture structural wood is identified by shoot type
     }
 }
 
+DOCTEST_TEST_CASE("Apple lateral shoots remain eligible for self-pruning") {
+    Context context;
+    context.seedRandomGenerator(1);
+    PlantArchitecture architecture(&context);
+    architecture.disableMessages();
+    architecture.loadPlantModelFromLibrary("apple");
+    uint plantID = architecture.buildPlantInstanceFromLibrary(make_vec3(0, 0, 0), 1000);
+    uint laterals = 0;
+    for (uint shootID : architecture.getAllShootIDs(plantID)) {
+        const auto &shoot = architecture.getPlantShoot(plantID, shootID);
+        if (shoot->shoot_type_label == "apple_lateral" && !shoot->phytomers.empty()) {
+            ++laterals;
+            DOCTEST_CHECK(!architecture.isStructuralShoot(plantID, shootID));
+        }
+    }
+    DOCTEST_CHECK(laterals > 0);
+}
+
 DOCTEST_TEST_CASE("PlantArchitecture pruneBranch clears child references on the pruned nodes") {
     // Phytomer::deletePhytomer() deletes the shoots borne on the nodes it removes, but used to leave their
     // IDs in the parent's childIDs map. Shoot::updateShootNodes() walks childIDs and indexes the parent's

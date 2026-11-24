@@ -9424,7 +9424,7 @@ bool PlantArchitecture::isStructuralShoot(uint plantID, uint shootID) const {
     const std::string &label = plant_instance.shoot_tree.at(shootID)->shoot_type_label;
     // Fine distal wood is what the model grows freely and what self-pruning acts on; everything else -- the
     // base stem, the trunk, the scaffolds -- is structure laid down by training and is retained.
-    return label != "proleptic" && label != "sylleptic";
+    return label != "proleptic" && label != "sylleptic" && label != "apple_lateral";
 }
 
 void PlantArchitecture::updateGrowthPriority(uint plantID) {
