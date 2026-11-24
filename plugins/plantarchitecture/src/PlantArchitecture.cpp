@@ -8098,7 +8098,7 @@ void PlantArchitecture::incrementPhytomerInternodeGirth(uint plantID, uint shoot
     // load the stem is sized by, and because the radius below only ever increases, letting a bloom in would leave a woody plant permanently thickened by flowers it has since dropped.
     const float supported_area = leaf_area + shoot->sumDownstreamInflorescenceArea(node_number);
 
-    float internode_area = girth_area_factor * supported_area * 1e-4;
+    float internode_area = girth_area_factor * (shoot->shoot_parameters.girth_area_exponent == 1.f ? supported_area : powf(supported_area, shoot->shoot_parameters.girth_area_exponent)) * 1e-4;
     float phytomer_radius = sqrtf(internode_area / PI_F);
 
     auto &segment = shoot->shoot_internode_radii.at(node_number);

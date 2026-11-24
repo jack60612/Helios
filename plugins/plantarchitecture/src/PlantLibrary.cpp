@@ -2233,9 +2233,9 @@ void PlantArchitecture::initializeAppleTreeShoots() {
     shoot_parameters_proleptic.max_nodes_per_season = 20;
     shoot_parameters_proleptic.phyllochron_min = 2.0;
     shoot_parameters_proleptic.elongation_rate_max = 0.15;
-    // Set so that each of the four scaffolds is about 0.6 of the trunk diameter where it leaves it. The scaffolds share the trunk's
-    // leaf area, so a factor equal to the trunk's would make them half its diameter (da Vinci's rule).
-    shoot_parameters_proleptic.girth_area_factor = 2.0f;
+    // Scaffold area scales linearly with supported leaf area; 4 cm²/m² is the
+    // farm-sim calibration for a load-bearing scaffold.
+    shoot_parameters_proleptic.girth_area_factor = 4.0f;
     shoot_parameters_proleptic.vegetative_bud_break_probability_min = 0.1;
     shoot_parameters_proleptic.vegetative_bud_break_probability_decay_rate = 0.4;
     shoot_parameters_proleptic.vegetative_bud_break_time = 0;
@@ -2257,13 +2257,14 @@ void PlantArchitecture::initializeAppleTreeShoots() {
     shoot_parameters_proleptic.flowers_require_dormancy = true;
     shoot_parameters_proleptic.growth_requires_dormancy = true;
     shoot_parameters_proleptic.determinate_shoot_growth = false;
-    shoot_parameters_proleptic.defineChildShootTypes({"proleptic"}, {1.0});
+    shoot_parameters_proleptic.defineChildShootTypes({"apple_lateral"}, {1.0});
 
     // Spurs. Most of an apple's fruit is borne on spurs on wood two years old and older: short shoots that extend by about a centimetre a
     // year, carrying a rosette of leaves and ending in a mixed bud that opens into a cluster of five or six flowers. Spurs are released by
     // ApplePhytomerCallbackFunction() from lateral buds on year-old wood that did not grow a long shoot. Their axillary buds neither
     // grow nor flower (see ApplePhytomerCreationFunction()); they flower only from the terminal buds added when the spur goes dormant.
     ShootParameters shoot_parameters_spur = shoot_parameters_proleptic;
+    shoot_parameters_spur.girth_area_factor = 2.0f;
     shoot_parameters_spur.phytomer_parameters.internode.radius_initial = 0.002;
     // The pedicels of a spur cluster spread from the end of the spur, rather than standing out from the side of a long shoot.
     shoot_parameters_spur.phytomer_parameters.peduncle.pitch.uniformDistribution(0, 30);
@@ -2282,8 +2283,16 @@ void PlantArchitecture::initializeAppleTreeShoots() {
     shoot_parameters_spur.flower_bud_break_probability = 1.0;
     shoot_parameters_spur.defineChildShootTypes({"spur"}, {1.0});
 
+    // Reyes et al. (2025), AoB Plants, plaf029: order-2 apple growth units
+    // have basal area 3.13 * leaf_area^0.561 cm², with leaf area in m².
+    // Helios uses cumulative rather than current-season downstream leaf area.
+    ShootParameters shoot_parameters_lateral = shoot_parameters_proleptic;
+    shoot_parameters_lateral.girth_area_factor = 3.13f;
+    shoot_parameters_lateral.girth_area_exponent = 0.561f;
+
     defineShootType("trunk", shoot_parameters_trunk);
     defineShootType("proleptic", shoot_parameters_proleptic);
+    defineShootType("apple_lateral", shoot_parameters_lateral);
     defineShootType("spur", shoot_parameters_spur);
 }
 
