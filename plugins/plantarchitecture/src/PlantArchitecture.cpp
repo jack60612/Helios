@@ -10919,6 +10919,8 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
         uint phytomer;
         float base_radius;
         float arc_from_base;
+        float arc_mid_from_base;
+        float attach_arc_on_parent;
         helios::vec3 p0;
         helios::vec3 p1;
         float radius;
@@ -10931,29 +10933,34 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
             if (std::abs(int(a.phytomer) - int(b.phytomer)) <= 2) {
                 return true;
             }
-            if (std::abs(a.arc_from_base - b.arc_from_base) <= a.radius + b.radius + 0.02f) {
+            if (std::abs(a.arc_mid_from_base - b.arc_mid_from_base) <= a.radius + b.radius + 0.02f) {
                 return true;
             }
             return false;
         }
-        // Direct parent-child fork collar: only the child's proximal collar meeting the parent's fork neighborhood.
+        // Direct parent-child fork collar: cover the outward 0.9*r_parent base offset and shallow insertion exit zone.
         if (b.parent_shoot_id == int(a.shoot_id)) {
-            const float collar = a.radius + b.base_radius + 0.015f;
-            if ((b.phytomer == 0 || b.arc_from_base <= collar) && std::abs(int(a.phytomer) - b.parent_node_index) <= 2) {
+            const float collar_child = 2.2f * (a.radius + b.base_radius) + 0.015f;
+            const float collar_parent = 2.2f * (a.radius + b.base_radius) + 0.030f;
+            const float a_arc_dist = std::abs(a.arc_mid_from_base - b.attach_arc_on_parent);
+            if ((b.phytomer == 0 || b.arc_from_base <= collar_child) && (std::abs(int(a.phytomer) - b.parent_node_index) <= 2 || a_arc_dist <= collar_parent)) {
                 return true;
             }
             return false;
         }
         if (a.parent_shoot_id == int(b.shoot_id)) {
-            const float collar = b.radius + a.base_radius + 0.015f;
-            if ((a.phytomer == 0 || a.arc_from_base <= collar) && std::abs(int(b.phytomer) - a.parent_node_index) <= 2) {
+            const float collar_child = 2.2f * (b.radius + a.base_radius) + 0.015f;
+            const float collar_parent = 2.2f * (b.radius + a.base_radius) + 0.030f;
+            const float b_arc_dist = std::abs(b.arc_mid_from_base - a.attach_arc_on_parent);
+            if ((a.phytomer == 0 || a.arc_from_base <= collar_child) && (std::abs(int(b.phytomer) - a.parent_node_index) <= 2 || b_arc_dist <= collar_parent)) {
                 return true;
             }
             return false;
         }
-        // Siblings sprouting from the same parent fork node: only their immediate shared fork collars.
-        if (a.parent_shoot_id >= 0 && a.parent_shoot_id == b.parent_shoot_id && std::abs(a.parent_node_index - b.parent_node_index) <= 1) {
-            const float collar = a.base_radius + b.base_radius + 0.025f;
+        // Siblings sprouting from the same or adjacent parent fork nodes: only their immediate shared fork collars.
+        if (a.parent_shoot_id >= 0 && a.parent_shoot_id == b.parent_shoot_id &&
+            (std::abs(a.parent_node_index - b.parent_node_index) <= 2 || std::abs(a.attach_arc_on_parent - b.attach_arc_on_parent) <= a.base_radius + b.base_radius + 0.055f)) {
+            const float collar = 2.0f * (a.base_radius + b.base_radius) + 0.025f;
             if (a.arc_from_base <= collar && b.arc_from_base <= collar) {
                 return true;
             }
@@ -10969,6 +10976,9 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
         }
         if (b.parent_shoot_id < 0 && a.parent_shoot_id >= 0) {
             return a;
+        }
+        if (a.shoot_id == b.shoot_id) {
+            return (a.phytomer >= b.phytomer) ? a : b;
         }
         if (a.is_spur != b.is_spur) {
             return a.is_spur ? a : b;
@@ -10989,6 +10999,33 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
 
     for (int pass = 0; pass < max_passes; ++pass) {
         const auto &shoot_tree = plant_instances.at(plantID).shoot_tree;
+        std::vector<std::vector<float>> shoot_node_end_arc(shoot_tree.size());
+        for (uint sid = 0; sid < shoot_tree.size(); ++sid) {
+            const auto &shoot = shoot_tree.at(sid);
+            if (shoot->isPruned() || shoot->phytomers.empty()) {
+                continue;
+            }
+            auto &end_arcs = shoot_node_end_arc[sid];
+            end_arcs.resize(shoot->shoot_internode_vertices.size(), 0.0f);
+            float arc = 0.0f;
+            bool has_prev = false;
+            helios::vec3 prev_v(0, 0, 0);
+            for (size_t p = 0; p < shoot->shoot_internode_vertices.size(); ++p) {
+                const auto &verts = shoot->shoot_internode_vertices[p];
+                if (!verts.empty()) {
+                    if (has_prev) {
+                        arc += (verts[0] - prev_v).magnitude();
+                    }
+                    for (size_t j = 0; j + 1 < verts.size(); ++j) {
+                        arc += (verts[j + 1] - verts[j]).magnitude();
+                    }
+                    prev_v = verts.back();
+                    has_prev = true;
+                }
+                end_arcs[p] = arc;
+            }
+        }
+
         std::vector<InternodeCapsule> capsules;
         capsules.reserve(4096);
 
@@ -11001,6 +11038,13 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
             float base_radius = 0.002f;
             if (!shoot->shoot_internode_radii.empty() && !shoot->shoot_internode_radii[0].empty()) {
                 base_radius = shoot->shoot_internode_radii[0][0];
+            }
+            float attach_arc = 0.0f;
+            if (shoot->parent_shoot_ID >= 0 && size_t(shoot->parent_shoot_ID) < shoot_node_end_arc.size() && shoot->parent_node_index >= 0) {
+                const auto &parent_arcs = shoot_node_end_arc[shoot->parent_shoot_ID];
+                if (size_t(shoot->parent_node_index) < parent_arcs.size()) {
+                    attach_arc = parent_arcs[shoot->parent_node_index];
+                }
             }
             float arc = 0.0f;
             bool has_prev = false;
@@ -11025,6 +11069,8 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
                     cap.phytomer = uint(p);
                     cap.base_radius = base_radius;
                     cap.arc_from_base = arc;
+                    cap.arc_mid_from_base = arc + 0.5f * len;
+                    cap.attach_arc_on_parent = attach_arc;
                     cap.p0 = v0;
                     cap.p1 = v1;
                     cap.radius = r;
@@ -11112,7 +11158,7 @@ uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearanc
                         if (victim.parent_shoot_id < 0) {
                             continue;
                         }
-                        const uint cut_node = (victim.phytomer <= 1) ? 0u : victim.phytomer;
+                        const uint cut_node = victim.phytomer;
                         auto it = cuts.find(victim.shoot_id);
                         if (it == cuts.end() || cut_node < it->second) {
                             cuts[victim.shoot_id] = cut_node;

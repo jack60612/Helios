@@ -30950,15 +30950,54 @@ DOCTEST_TEST_CASE("PlantArchitecture - pruneSelfIntersectingShoots") {
         DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
     }
 
-    DOCTEST_SUBCASE("apple tree reaches fixed point with zero remaining crossings") {
+    DOCTEST_SUBCASE("apple tree retains all primary trunk scaffolds and reaches fixed point") {
+        for (uint seed = 0; seed < 3; ++seed) {
+            for (float age_days : {830.f, 1000.f}) {
+                Context context;
+                context.seedRandomGenerator(seed);
+                PlantArchitecture pa(&context);
+                pa.disableMessages();
+                pa.loadPlantModelFromLibrary("apple");
+                const uint plantID = pa.buildPlantInstanceFromLibrary(nullorigin, age_days);
+                pa.pruneSelfIntersectingShoots(plantID, 0.002f);
+                DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
+                // All 4 primary trunk scaffolds (parent_shoot_ID == 0, rank == 1) must survive intact at their fork bases.
+                uint active_trunk_children = 0;
+                for (uint cid : pa.getChildShootIDs(plantID, 0)) {
+                    if (!pa.isShootPruned(plantID, cid) && pa.getShootRank(plantID, cid) == 1) {
+                        ++active_trunk_children;
+                    }
+                }
+                DOCTEST_CHECK(active_trunk_children == 4);
+            }
+        }
+    }
+
+    DOCTEST_SUBCASE("same-shoot self-intersection prunes distal phytomer") {
         Context context;
-        context.seedRandomGenerator(0);
         PlantArchitecture pa(&context);
         pa.disableMessages();
-        pa.loadPlantModelFromLibrary("apple");
-        const uint plantID = pa.buildPlantInstanceFromLibrary(nullorigin, 1000.f);
+        definePrescribedGeometryShootType(context, pa);
+        const uint plantID = pa.addPlantInstance(nullorigin, 0.f);
+        const uint trunk = pa.addShootFromNodePositions(
+            plantID, -1, 0,
+            {make_vec3(0, 0, 0), make_vec3(0, 0, 0.30f)},
+            {0.015f, 0.015f},
+            "leafless"
+        );
+        const vec3 base = pa.getPlantShoot(plantID, trunk)->shoot_internode_vertices.at(0).back();
+        const uint loop = pa.addShootFromNodePositions(
+            plantID, int(trunk), 0,
+            {base, base + make_vec3(0.20f, 0.f, 0.f), base + make_vec3(0.20f, 0.15f, 0.f),
+             base + make_vec3(0.10f, 0.15f, 0.f), base + make_vec3(0.10f, 0.f, 0.f)},
+            {0.008f, 0.008f, 0.008f, 0.008f, 0.008f},
+            "leafless"
+        );
         const uint cuts = pa.pruneSelfIntersectingShoots(plantID, 0.002f);
-        DOCTEST_CHECK(cuts > 0);
+        DOCTEST_CHECK(cuts >= 1);
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, loop));
+        // Only the curling distal tip (phytomer >= 3) should be removed, retaining the proximal branch.
+        DOCTEST_CHECK(pa.getPlantShoot(plantID, loop)->phytomers.size() >= 2);
         DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
     }
 }
