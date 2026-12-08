@@ -30863,3 +30863,102 @@ TEST_CASE("PlantArchitecture - Emerging petiole radius floor") {
         DOCTEST_CHECK(mature > 0);
     }
 }
+
+DOCTEST_TEST_CASE("PlantArchitecture - pruneSelfIntersectingShoots") {
+    DOCTEST_SUBCASE("rejects invalid plant or negative/non-finite clearance") {
+        Context context;
+        PlantArchitecture pa(&context);
+        pa.disableMessages();
+        definePrescribedGeometryShootType(context, pa);
+        const uint plantID = pa.addPlantInstance(nullorigin, 0.f);
+        pa.addShootFromNodePositions(plantID, -1, 0, {make_vec3(0, 0, 0), make_vec3(0, 0, 0.2f), make_vec3(0, 0, 0.4f)}, {0.01f, 0.01f, 0.01f}, "leafless");
+
+        DOCTEST_CHECK_THROWS(pa.pruneSelfIntersectingShoots(plantID + 99u, 0.002f));
+        DOCTEST_CHECK_THROWS(pa.pruneSelfIntersectingShoots(plantID, -0.001f));
+        DOCTEST_CHECK_THROWS(pa.pruneSelfIntersectingShoots(plantID, std::numeric_limits<float>::quiet_NaN()));
+    }
+
+    DOCTEST_SUBCASE("leaves well-separated fork and sibling collars intact") {
+        Context context;
+        PlantArchitecture pa(&context);
+        pa.disableMessages();
+        definePrescribedGeometryShootType(context, pa);
+        const uint plantID = pa.addPlantInstance(nullorigin, 0.f);
+        const uint trunk = pa.addShootFromNodePositions(
+            plantID, -1, 0,
+            {make_vec3(0, 0, 0), make_vec3(0, 0, 0.20f), make_vec3(0, 0, 0.40f), make_vec3(0, 0, 0.60f)},
+            {0.015f, 0.015f, 0.015f, 0.015f},
+            "leafless"
+        );
+        // Two siblings attached at trunk node 1 extending in opposite directions.
+        const vec3 node1 = pa.getPlantShoot(plantID, trunk)->shoot_internode_vertices.at(1).back();
+        const uint left = pa.addShootFromNodePositions(
+            plantID, int(trunk), 1,
+            {node1, node1 + make_vec3(-0.15f, 0.f, 0.05f), node1 + make_vec3(-0.30f, 0.f, 0.10f)},
+            {0.008f, 0.006f, 0.005f},
+            "leafless"
+        );
+        const uint right = pa.addShootFromNodePositions(
+            plantID, int(trunk), 1,
+            {node1, node1 + make_vec3(0.15f, 0.f, 0.05f), node1 + make_vec3(0.30f, 0.f, 0.10f)},
+            {0.008f, 0.006f, 0.005f},
+            "leafless"
+        );
+
+        DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, trunk));
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, left));
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, right));
+    }
+
+    DOCTEST_SUBCASE("prunes thinner or higher-rank non-joined crossing branch to a fixed point") {
+        Context context;
+        PlantArchitecture pa(&context);
+        pa.disableMessages();
+        definePrescribedGeometryShootType(context, pa);
+        const uint plantID = pa.addPlantInstance(nullorigin, 0.f);
+        const uint trunk = pa.addShootFromNodePositions(
+            plantID, -1, 0,
+            {make_vec3(0, 0, 0), make_vec3(0, 0, 0.25f), make_vec3(0, 0, 0.50f), make_vec3(0, 0, 0.75f)},
+            {0.015f, 0.015f, 0.015f, 0.015f},
+            "leafless"
+        );
+        const vec3 node1 = pa.getPlantShoot(plantID, trunk)->shoot_internode_vertices.at(1).back();
+        const uint thick_lower = pa.addShootFromNodePositions(
+            plantID, int(trunk), 1,
+            {node1, node1 + make_vec3(0.20f, 0.f, 0.f), node1 + make_vec3(0.40f, 0.f, 0.f)},
+            {0.012f, 0.010f, 0.008f},
+            "leafless"
+        );
+        const vec3 target = pa.getPlantShoot(plantID, thick_lower)->shoot_internode_vertices.at(1).back();
+        // Attach at node 2 (distant from node 1) and plunge down right through thick_lower's second node.
+        const vec3 node2 = pa.getPlantShoot(plantID, trunk)->shoot_internode_vertices.at(2).back();
+        const vec3 start2 = node2;
+        const vec3 mid2 = 0.5f * (start2 + target) + make_vec3(0.f, 0.03f, 0.05f);
+        const uint thin_upper = pa.addShootFromNodePositions(
+            plantID, int(trunk), 2,
+            {start2, start2 + (mid2 - start2) * 0.5f, target, target + make_vec3(0.10f, 0.f, -0.15f)},
+            {0.005f, 0.004f, 0.004f, 0.003f},
+            "leafless"
+        );
+
+        const uint first_cuts = pa.pruneSelfIntersectingShoots(plantID, 0.002f);
+        DOCTEST_CHECK(first_cuts >= 1);
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, trunk));
+        DOCTEST_CHECK_FALSE(pa.isShootPruned(plantID, thick_lower));
+        DOCTEST_CHECK(pa.getPlantShoot(plantID, thin_upper)->phytomers.size() < 3);
+        DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
+    }
+
+    DOCTEST_SUBCASE("apple tree reaches fixed point with zero remaining crossings") {
+        Context context;
+        context.seedRandomGenerator(0);
+        PlantArchitecture pa(&context);
+        pa.disableMessages();
+        pa.loadPlantModelFromLibrary("apple");
+        const uint plantID = pa.buildPlantInstanceFromLibrary(nullorigin, 1000.f);
+        const uint cuts = pa.pruneSelfIntersectingShoots(plantID, 0.002f);
+        DOCTEST_CHECK(cuts > 0);
+        DOCTEST_CHECK(pa.pruneSelfIntersectingShoots(plantID, 0.002f) == 0);
+    }
+}

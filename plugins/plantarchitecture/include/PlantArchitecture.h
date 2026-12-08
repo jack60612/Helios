@@ -5826,6 +5826,20 @@ public:
      */
     std::vector<std::vector<uint>> prunePlantsByPlane(uint plantID, const helios::vec3 &plane_point, const helios::vec3 &plane_normal, bool keep_trimmed_material = false);
 
+    //! Prune non-joined shoots whose internode capsules intersect each other
+    /**
+     * Checks all live internode capsules of \a plantID for wood-wood interpenetration between
+     * non-joined branches (excluding consecutive segments on the same shoot, direct parent-child
+     * fork collars, and shared-node sibling collars). For each crossing pair, prunes the higher-rank
+     * / thinner / newer shoot at the colliding phytomer (or at its base when colliding near the base)
+     * using \ref pruneBranch() and repeats until no crossing overlaps remain.
+     *
+     * \param[in] plantID Identifier of the plant to clean.
+     * \param[in] clearance_m Minimum clearance [m] to enforce between non-joined internode capsules (default = 0.002 m).
+     * \return Number of branch prune cuts applied.
+     */
+    uint pruneSelfIntersectingShoots(uint plantID, float clearance_m = 0.002f);
+
     // -- methods for querying information about the plant -- //
 
     /**

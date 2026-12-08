@@ -10853,6 +10853,292 @@ std::vector<std::vector<uint>> PlantArchitecture::prunePlantsByPlane(const std::
     return fragments;
 }
 
+namespace {
+
+double segmentSegmentDistance3D(const helios::vec3 &p1, const helios::vec3 &q1, const helios::vec3 &p2, const helios::vec3 &q2) {
+    const double d1x = double(q1.x) - double(p1.x), d1y = double(q1.y) - double(p1.y), d1z = double(q1.z) - double(p1.z);
+    const double d2x = double(q2.x) - double(p2.x), d2y = double(q2.y) - double(p2.y), d2z = double(q2.z) - double(p2.z);
+    const double rx = double(p1.x) - double(p2.x), ry = double(p1.y) - double(p2.y), rz = double(p1.z) - double(p2.z);
+    const double a = d1x * d1x + d1y * d1y + d1z * d1z;
+    const double e = d2x * d2x + d2y * d2y + d2z * d2z;
+    const double f = d2x * rx + d2y * ry + d2z * rz;
+    double s = 0.0, t = 0.0;
+    constexpr double eps = 1e-18;
+    if (a <= eps && e <= eps) {
+        return std::sqrt(rx * rx + ry * ry + rz * rz);
+    }
+    if (a <= eps) {
+        t = std::clamp(f / e, 0.0, 1.0);
+    } else {
+        const double c = d1x * rx + d1y * ry + d1z * rz;
+        if (e <= eps) {
+            s = std::clamp(-c / a, 0.0, 1.0);
+        } else {
+            const double b = d1x * d2x + d1y * d2y + d1z * d2z;
+            const double denom = a * e - b * b;
+            if (denom > eps) {
+                s = std::clamp((b * f - c * e) / denom, 0.0, 1.0);
+            } else {
+                s = 0.0;
+            }
+            t = (b * s + f) / e;
+            if (t < 0.0) {
+                t = 0.0;
+                s = std::clamp(-c / a, 0.0, 1.0);
+            } else if (t > 1.0) {
+                t = 1.0;
+                s = std::clamp((b - c) / a, 0.0, 1.0);
+            }
+        }
+    }
+    const double dx = rx + d1x * s - d2x * t;
+    const double dy = ry + d1y * s - d2y * t;
+    const double dz = rz + d1z * s - d2z * t;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+} // namespace
+
+uint PlantArchitecture::pruneSelfIntersectingShoots(uint plantID, float clearance_m) {
+    if (isInsidePhytomerCallback()) {
+        helios_runtime_error("ERROR (PlantArchitecture::pruneSelfIntersectingShoots): Cannot be called inside a phytomer callback.");
+    }
+    if (plant_instances.find(plantID) == plant_instances.end()) {
+        helios_runtime_error("ERROR (PlantArchitecture::pruneSelfIntersectingShoots): Plant with ID of " + std::to_string(plantID) + " does not exist.");
+    }
+    if (!std::isfinite(clearance_m) || clearance_m < 0.0f) {
+        helios_runtime_error("ERROR (PlantArchitecture::pruneSelfIntersectingShoots): clearance_m must be finite and non-negative.");
+    }
+
+    struct InternodeCapsule {
+        uint shoot_id;
+        int parent_shoot_id;
+        int parent_node_index;
+        int rank;
+        bool is_spur;
+        uint phytomer;
+        float base_radius;
+        float arc_from_base;
+        helios::vec3 p0;
+        helios::vec3 p1;
+        float radius;
+        float lo[3];
+        float hi[3];
+    };
+
+    auto shootsJoinedAtPair = [](const InternodeCapsule &a, const InternodeCapsule &b) -> bool {
+        if (a.shoot_id == b.shoot_id) {
+            if (std::abs(int(a.phytomer) - int(b.phytomer)) <= 2) {
+                return true;
+            }
+            if (std::abs(a.arc_from_base - b.arc_from_base) <= a.radius + b.radius + 0.02f) {
+                return true;
+            }
+            return false;
+        }
+        // Direct parent-child fork collar: only the child's proximal collar meeting the parent's fork neighborhood.
+        if (b.parent_shoot_id == int(a.shoot_id)) {
+            const float collar = a.radius + b.base_radius + 0.015f;
+            if ((b.phytomer == 0 || b.arc_from_base <= collar) && std::abs(int(a.phytomer) - b.parent_node_index) <= 2) {
+                return true;
+            }
+            return false;
+        }
+        if (a.parent_shoot_id == int(b.shoot_id)) {
+            const float collar = b.radius + a.base_radius + 0.015f;
+            if ((a.phytomer == 0 || a.arc_from_base <= collar) && std::abs(int(b.phytomer) - a.parent_node_index) <= 2) {
+                return true;
+            }
+            return false;
+        }
+        // Siblings sprouting from the same parent fork node: only their immediate shared fork collars.
+        if (a.parent_shoot_id >= 0 && a.parent_shoot_id == b.parent_shoot_id && std::abs(a.parent_node_index - b.parent_node_index) <= 1) {
+            const float collar = a.base_radius + b.base_radius + 0.025f;
+            if (a.arc_from_base <= collar && b.arc_from_base <= collar) {
+                return true;
+            }
+            return false;
+        }
+        return false;
+    };
+
+    auto chooseVictim = [](const InternodeCapsule &a, const InternodeCapsule &b) -> const InternodeCapsule & {
+        // Never prune the trunk (parent_shoot_id < 0).
+        if (a.parent_shoot_id < 0 && b.parent_shoot_id >= 0) {
+            return b;
+        }
+        if (b.parent_shoot_id < 0 && a.parent_shoot_id >= 0) {
+            return a;
+        }
+        if (a.is_spur != b.is_spur) {
+            return a.is_spur ? a : b;
+        }
+        if (a.rank != b.rank) {
+            return (a.rank > b.rank) ? a : b;
+        }
+        if (std::abs(a.base_radius - b.base_radius) > 1e-6f) {
+            return (a.base_radius < b.base_radius) ? a : b;
+        }
+        return (a.shoot_id > b.shoot_id) ? a : b;
+    };
+
+    uint total_cuts = 0;
+    constexpr int max_passes = 16;
+    constexpr float cell_size = 0.10f;
+    const float inv_cell = 1.0f / cell_size;
+
+    for (int pass = 0; pass < max_passes; ++pass) {
+        const auto &shoot_tree = plant_instances.at(plantID).shoot_tree;
+        std::vector<InternodeCapsule> capsules;
+        capsules.reserve(4096);
+
+        for (uint sid = 0; sid < shoot_tree.size(); ++sid) {
+            const auto &shoot = shoot_tree.at(sid);
+            if (shoot->isPruned() || shoot->phytomers.empty()) {
+                continue;
+            }
+            const bool is_spur = (shoot->shoot_type_label == "spur");
+            float base_radius = 0.002f;
+            if (!shoot->shoot_internode_radii.empty() && !shoot->shoot_internode_radii[0].empty()) {
+                base_radius = shoot->shoot_internode_radii[0][0];
+            }
+            float arc = 0.0f;
+            bool has_prev = false;
+            helios::vec3 prev_v(0, 0, 0);
+            float prev_r = base_radius;
+
+            for (size_t p = 0; p < shoot->shoot_internode_vertices.size(); ++p) {
+                const auto &verts = shoot->shoot_internode_vertices[p];
+                const auto &rads = shoot->shoot_internode_radii[p];
+                if (verts.empty() || verts.size() != rads.size()) {
+                    continue;
+                }
+                auto addSpan = [&](const helios::vec3 &v0, float r0, const helios::vec3 &v1, float r1) {
+                    const float len = (v1 - v0).magnitude();
+                    const float r = std::max(r0, r1);
+                    InternodeCapsule cap{};
+                    cap.shoot_id = sid;
+                    cap.parent_shoot_id = shoot->parent_shoot_ID;
+                    cap.parent_node_index = shoot->parent_node_index;
+                    cap.rank = shoot->rank;
+                    cap.is_spur = is_spur;
+                    cap.phytomer = uint(p);
+                    cap.base_radius = base_radius;
+                    cap.arc_from_base = arc;
+                    cap.p0 = v0;
+                    cap.p1 = v1;
+                    cap.radius = r;
+                    const float pad = r + clearance_m;
+                    cap.lo[0] = std::min(v0.x, v1.x) - pad;
+                    cap.lo[1] = std::min(v0.y, v1.y) - pad;
+                    cap.lo[2] = std::min(v0.z, v1.z) - pad;
+                    cap.hi[0] = std::max(v0.x, v1.x) + pad;
+                    cap.hi[1] = std::max(v0.y, v1.y) + pad;
+                    cap.hi[2] = std::max(v0.z, v1.z) + pad;
+                    capsules.push_back(cap);
+                    arc += len;
+                };
+                if (has_prev) {
+                    addSpan(prev_v, prev_r, verts[0], rads[0]);
+                }
+                for (size_t j = 0; j + 1 < verts.size(); ++j) {
+                    addSpan(verts[j], rads[j], verts[j + 1], rads[j + 1]);
+                }
+                prev_v = verts.back();
+                prev_r = rads.back();
+                has_prev = true;
+            }
+        }
+
+        // Spatial hash grid for fast AABB candidate generation.
+        struct CellKey {
+            int x, y, z;
+            bool operator==(const CellKey &o) const {
+                return x == o.x && y == o.y && z == o.z;
+            }
+        };
+        struct CellHash {
+            size_t operator()(const CellKey &k) const {
+                size_t h = size_t(k.x) * 73856093u;
+                h ^= size_t(k.y) * 19349663u;
+                h ^= size_t(k.z) * 83492791u;
+                return h;
+            }
+        };
+
+        std::unordered_map<CellKey, std::vector<size_t>, CellHash> grid;
+        grid.reserve(capsules.size() * 2);
+        for (size_t i = 0; i < capsules.size(); ++i) {
+            const auto &c = capsules[i];
+            const int x0 = int(std::floor(c.lo[0] * inv_cell)), x1 = int(std::floor(c.hi[0] * inv_cell));
+            const int y0 = int(std::floor(c.lo[1] * inv_cell)), y1 = int(std::floor(c.hi[1] * inv_cell));
+            const int z0 = int(std::floor(c.lo[2] * inv_cell)), z1 = int(std::floor(c.hi[2] * inv_cell));
+            for (int x = x0; x <= x1; ++x) {
+                for (int y = y0; y <= y1; ++y) {
+                    for (int z = z0; z <= z1; ++z) {
+                        grid[{x, y, z}].push_back(i);
+                    }
+                }
+            }
+        }
+
+        // Earliest colliding phytomer per victim shoot in this pass.
+        std::map<uint, uint> cuts;
+        std::set<uint64_t> tested;
+        for (const auto &[key, bucket]: grid) {
+            const size_t n = bucket.size();
+            for (size_t ii = 0; ii < n; ++ii) {
+                const size_t idx_a = bucket[ii];
+                const auto &a = capsules[idx_a];
+                for (size_t jj = ii + 1; jj < n; ++jj) {
+                    const size_t idx_b = bucket[jj];
+                    const size_t lo_i = std::min(idx_a, idx_b), hi_i = std::max(idx_a, idx_b);
+                    const uint64_t pair_key = (uint64_t(lo_i) << 32) | uint64_t(hi_i);
+                    if (!tested.insert(pair_key).second) {
+                        continue;
+                    }
+                    const auto &b = capsules[idx_b];
+                    if (shootsJoinedAtPair(a, b)) {
+                        continue;
+                    }
+                    const double thresh = double(a.radius) + double(b.radius) + double(clearance_m);
+                    if (a.hi[0] < b.lo[0] - b.radius || b.hi[0] < a.lo[0] - a.radius ||
+                        a.hi[1] < b.lo[1] - b.radius || b.hi[1] < a.lo[1] - a.radius ||
+                        a.hi[2] < b.lo[2] - b.radius || b.hi[2] < a.lo[2] - a.radius) {
+                        continue;
+                    }
+                    if (segmentSegmentDistance3D(a.p0, a.p1, b.p0, b.p1) < thresh) {
+                        const auto &victim = chooseVictim(a, b);
+                        if (victim.parent_shoot_id < 0) {
+                            continue;
+                        }
+                        const uint cut_node = (victim.phytomer <= 1) ? 0u : victim.phytomer;
+                        auto it = cuts.find(victim.shoot_id);
+                        if (it == cuts.end() || cut_node < it->second) {
+                            cuts[victim.shoot_id] = cut_node;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cuts.empty()) {
+            break;
+        }
+        // Apply cuts in reverse shoot-ID order (children before parents).
+        for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
+            const auto &shoot = plant_instances.at(plantID).shoot_tree.at(it->first);
+            if (!shoot->isPruned() && it->second < shoot->current_node_number) {
+                pruneBranch(plantID, it->first, it->second, false);
+                ++total_cuts;
+            }
+        }
+    }
+
+    invalidateOrganIndex();
+    return total_cuts;
+}
+
 void PlantArchitecture::invalidateOrganIndex() const {
     organ_index_current = false;
 }
